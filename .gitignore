@@ -1,0 +1,5 @@
+*.exe
+*.out
+tests
+data.txt
+data.txt.compact
