@@ -9,6 +9,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 class KVStore {
     struct ValueLoc {
@@ -16,12 +17,15 @@ class KVStore {
         std::size_t size;
     };
 
+    std::string db_path;
+    std::string compact_path;
     std::unordered_map<std::string, ValueLoc> keydir;
     std::ofstream log_file;
+    mutable std::ifstream read_file_;
 
     void recover() {
-        std::filesystem::remove("data.txt.compact");
-        std::ifstream file("data.txt", std::ios::binary);
+        std::filesystem::remove(compact_path);
+        std::ifstream file(db_path, std::ios::binary);
 
         if (!file) {
             return;
@@ -70,11 +74,21 @@ class KVStore {
     }
 
 public:
-    KVStore() {
+    explicit KVStore(std::string db_file = "data.txt")
+        : db_path(std::move(db_file)), compact_path(db_path + ".compact") {
         recover();
-        log_file.open("data.txt", std::ios::app | std::ios::binary);
+        log_file.open(db_path, std::ios::app | std::ios::binary);
         log_file.seekp(0, std::ios::end);
+        read_file_.open(db_path, std::ios::binary);
     }
+
+    ~KVStore() {
+        if (read_file_.is_open()) read_file_.close();
+        if (log_file.is_open()) log_file.close();
+    }
+
+    KVStore(const KVStore&) = delete;
+    KVStore& operator=(const KVStore&) = delete;
 
     void put(const std::string& key, const std::string& val) {
         log_file << "PUT " << key.size() << ' ' << val.size() << "\n";
@@ -108,28 +122,32 @@ public:
         }
     }
 
-    std::optional<std::string> get(std::string key) {
+    std::optional<std::string> get(const std::string& key) const {
         auto it = keydir.find(key);
         if (it == keydir.end()) {
             return std::nullopt;
         }
 
+        if (!read_file_.is_open()) {
+            read_file_.open(db_path, std::ios::binary);
+            if (!read_file_.is_open()) return std::nullopt;
+        }
+
         auto loc = it->second;
 
-        std::ifstream read_file("data.txt", std::ios::binary);
-
-        read_file.seekg(loc.offset);
+        read_file_.clear();
+        read_file_.seekg(loc.offset);
 
         std::string val(loc.size, '\0');
-        read_file.read(val.data(), static_cast<std::streamsize>(loc.size));
+        read_file_.read(val.data(), static_cast<std::streamsize>(loc.size));
 
-        if (read_file.gcount() != static_cast<std::streamsize>(loc.size)) return std::nullopt;
+        if (read_file_.gcount() != static_cast<std::streamsize>(loc.size)) return std::nullopt;
 
         return val;
     }
 
     void compact() {
-        std::ofstream temp_file("data.txt.compact", std::ios::binary);
+        std::ofstream temp_file(compact_path, std::ios::binary);
         if (!temp_file) {
             return;
         }
@@ -162,11 +180,17 @@ public:
             return;
         }
 
-        log_file.close();
+        if (read_file_.is_open()) {
+            read_file_.close();
+        }
+        if (log_file.is_open()) {
+            log_file.close();
+        }
 
-        std::filesystem::rename("data.txt.compact", "data.txt");
+        std::filesystem::rename(compact_path, db_path);
         keydir = std::move(new_keydir);
-        log_file.open("data.txt", std::ios::app | std::ios::binary);
+        log_file.open(db_path, std::ios::app | std::ios::binary);
         log_file.seekp(0, std::ios::end);
+        read_file_.open(db_path, std::ios::binary);
     }
 };
